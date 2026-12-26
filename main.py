@@ -1,87 +1,81 @@
-
+import base64
 import io
-import re
-import unicodedata
+import json
+import os
+import urllib.request
 
-import pytesseract
-from PIL import Image, ImageOps
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from PIL import Image, ImageOps
 
 app = FastAPI(title="AI Vazheyab")
 
-def normalize(text):
-    text = text.replace("ي", "ی").replace("ك", "ک")
-    text = text.replace("ۀ", "ه").replace("ة", "ه")
-    text = re.sub(r"[\u064B-\u065F\u0670]", "", text)
-    text = text.replace("ـ", "")
-    return unicodedata.normalize("NFC", text).strip()
+API_URL = "https://api.avalai.ir/v1/chat/completions"
+MODEL = os.environ.get("AI_MODEL", "gpt-4o-mini")
 
-def find_evidence(lines, word, labels):
-    results = []
-    for line in lines:
-        clean = normalize(line)
-        if word in clean and any(label in clean for label in labels):
-            if clean not in results:
-                results.append(clean)
-    return results
+PROMPT = """در عکس پیوست، کلمهٔ «{word}» را پیدا کن.
+معنی، متضاد و هم‌خانوادهٔ آن را فقط از روی نوشته‌های همین عکس بردار (متن، جدول یا ستون).
+از دانش خودت چیزی اضافه نکن. هر موردی که در عکس نبود خالی باشد.
+فقط JSON برگردان با این کلیدها:
+word_found (true یا false)، meaning، opposite، family، recognized_text (متن خوانده‌شده از عکس)"""
+
+
+def ask_ai(word, jpg):
+    key = os.environ.get("AVALAI_API_KEY")
+    if not key:
+        raise HTTPException(500, "کلید AVALAI_API_KEY تنظیم نشده است")
+    body = {
+        "model": MODEL,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": PROMPT.format(word=word)},
+            {"type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}},
+        ]}],
+    }
+    request = urllib.request.Request(
+        API_URL,
+        data=json.dumps(body).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            reply = json.load(response)
+        return json.loads(reply["choices"][0]["message"]["content"])
+    except Exception as error:
+        print("AI error:", error)
+        raise HTTPException(502, "خطا در ارتباط با هوش مصنوعی")
+
 
 @app.get("/")
 def home():
     return {"message": "AI Vazheyab server is running"}
 
+
 @app.post("/search")
-async def search(
-    word: str = Form(...),
-    image: UploadFile = File(...)
-):
-    if not image.content_type or not image.content_type.startswith("image/"):
-        raise HTTPException(400, "لطفاً یک عکس انتخاب کنید")
+def search(word: str = Form(...), image: UploadFile = File(...)):
+    word = word.strip()
+    if not word or len(word) > 50:
+        raise HTTPException(400, "کلمه را درست وارد کنید")
 
-    data = await image.read()
-
+    data = image.file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(413, "حجم عکس باید کمتر از ۱۰ مگابایت باشد")
 
     try:
-        picture = Image.open(io.BytesIO(data))
-        picture = ImageOps.exif_transpose(picture)
-        picture = picture.convert("RGB")
+        picture = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+        picture.thumbnail((2000, 2000))
+        out = io.BytesIO()
+        picture.save(out, "JPEG", quality=90)
     except Exception:
         raise HTTPException(400, "فایل عکس معتبر نیست")
 
-    try:
-        text = pytesseract.image_to_string(
-            picture,
-            lang="fas",
-            config="--psm 6"
-        )
-    except Exception:
-        raise HTTPException(500, "خطا در تشخیص متن فارسی")
-
-    word = normalize(word)
-    lines = [normalize(x) for x in text.splitlines() if x.strip()]
-
-    if not word:
-        raise HTTPException(400, "کلمه را وارد کنید")
-
-    in_text = any(word in line for line in lines)
-
-    meaning = find_evidence(
-        lines, word, ["معنی", "مفهوم", "یعنی"]
-    )
-    family = find_evidence(
-        lines, word, ["هم خانواده", "هم‌خانواده", "هم خانواده‌ی"]
-    )
-    opposite = find_evidence(
-        lines, word, ["متضاد", "مخالف", "ضد"]
-    )
-
+    result = ask_ai(word, out.getvalue())
+    missing = "در عکس پیدا نشد"
     return {
         "word": word,
-        "word_found": in_text,
-        "meaning": meaning or "در عکس پیدا نشد",
-        "family": family or "در عکس پیدا نشد",
-        "opposite": opposite or "در عکس پیدا نشد",
-        "source": "فقط متن استخراج‌شده از عکس",
-        "recognized_text": text
+        "word_found": result.get("word_found") is True,
+        "meaning": result.get("meaning") or missing,
+        "opposite": result.get("opposite") or missing,
+        "family": result.get("family") or missing,
+        "recognized_text": str(result.get("recognized_text") or ""),
     }
