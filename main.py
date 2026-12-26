@@ -4,7 +4,7 @@ import json
 import os
 import urllib.request
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from PIL import Image, ImageOps
 
 app = FastAPI(title="AI Vazheyab")
@@ -12,14 +12,13 @@ app = FastAPI(title="AI Vazheyab")
 API_URL = "https://api.avalai.ir/v1/chat/completions"
 MODEL = os.environ.get("AI_MODEL", "gpt-4o-mini")
 
-PROMPT = """در عکس پیوست، کلمهٔ «{word}» را پیدا کن.
-معنی، متضاد و هم‌خانوادهٔ آن را فقط از روی نوشته‌های همین عکس بردار (متن، جدول یا ستون).
-از دانش خودت چیزی اضافه نکن. هر موردی که در عکس نبود خالی باشد.
-فقط JSON برگردان با این کلیدها:
-word_found (true یا false)، meaning، opposite، family، recognized_text (متن خوانده‌شده از عکس)"""
+PROMPT = """همهٔ کلمه‌هایی را که در این عکس معنی، متضاد یا هم‌خانواده دارند استخراج کن.
+فقط از روی نوشته‌های همین عکس (متن، جدول یا ستون) و بدون اضافه کردن از دانش خودت.
+هر موردی که در عکس نبود رشتهٔ خالی باشد.
+فقط JSON برگردان: {"words": [{"word": "", "meaning": "", "antonym": "", "family": ""}]}"""
 
 
-def ask_ai(word, jpg):
+def ask_ai(jpg):
     key = os.environ.get("AVALAI_API_KEY")
     if not key:
         raise HTTPException(500, "کلید AVALAI_API_KEY تنظیم نشده است")
@@ -27,7 +26,7 @@ def ask_ai(word, jpg):
         "model": MODEL,
         "response_format": {"type": "json_object"},
         "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT.format(word=word)},
+            {"type": "text", "text": PROMPT},
             {"type": "image_url", "image_url": {
                 "url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}},
         ]}],
@@ -38,7 +37,7 @@ def ask_ai(word, jpg):
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.urlopen(request, timeout=150) as response:
             reply = json.load(response)
         return json.loads(reply["choices"][0]["message"]["content"])
     except Exception as error:
@@ -51,12 +50,8 @@ def home():
     return {"message": "AI Vazheyab server is running"}
 
 
-@app.post("/search")
-def search(word: str = Form(...), image: UploadFile = File(...)):
-    word = word.strip()
-    if not word or len(word) > 50:
-        raise HTTPException(400, "کلمه را درست وارد کنید")
-
+@app.post("/scan")
+def scan(image: UploadFile = File(...)):
     data = image.file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(413, "حجم عکس باید کمتر از ۱۰ مگابایت باشد")
@@ -69,13 +64,7 @@ def search(word: str = Form(...), image: UploadFile = File(...)):
     except Exception:
         raise HTTPException(400, "فایل عکس معتبر نیست")
 
-    result = ask_ai(word, out.getvalue())
-    missing = "در عکس پیدا نشد"
-    return {
-        "word": word,
-        "word_found": result.get("word_found") is True,
-        "meaning": result.get("meaning") or missing,
-        "opposite": result.get("opposite") or missing,
-        "family": result.get("family") or missing,
-        "recognized_text": str(result.get("recognized_text") or ""),
-    }
+    words = ask_ai(out.getvalue()).get("words")
+    if not isinstance(words, list):
+        raise HTTPException(502, "پاسخ هوش مصنوعی درست نبود")
+    return {"words": words}
