@@ -69,3 +69,40 @@ def read_jpg(image):
 def with_image(text, image):
     url = "data:image/jpeg;base64," + base64.b64encode(read_jpg(image)).decode()
     return
+def with_image(text, image):
+    url = "data:image/jpeg;base64," + base64.b64encode(read_jpg(image)).decode()
+    return [
+        {"type": "text", "text": text},
+        {"type": "image_url", "image_url": {"url": url, "detail": "high"}},
+    ]
+
+
+@app.get("/")
+def home():
+    return {"message": "AI Vazheyab server is running"}
+
+
+@app.post("/scan")
+def scan(image: UploadFile = File(...)):
+    result = call_ai([{"role": "user", "content": with_image(PROMPT, image)}], True)
+    words = result.get("words")
+    if not isinstance(words, list):
+        raise HTTPException(502, "پاسخ هوش مصنوعی درست نبود")
+    return {"words": words}
+
+
+@app.post("/chat")
+def chat(messages: str = Form(...), image: UploadFile = File(None)):
+    try:
+        history = [
+            {"role": m["role"], "content": str(m["content"])[:4000]}
+            for m in json.loads(messages)[-10:]
+            if m["role"] in ("user", "assistant")
+        ]
+        if not history or history[-1]["role"] != "user":
+            raise ValueError
+    except Exception:
+        raise HTTPException(400, "پیام درست نیست")
+    if image is not None:
+        history[-1]["content"] = with_image(history[-1]["content"], image)
+    return {"answer": call_ai([{"role": "system", "content": TEACHER}] + history)}
