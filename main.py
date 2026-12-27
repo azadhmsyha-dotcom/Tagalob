@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 app = FastAPI(title="AI Vazheyab")
 
 API_URL = "https://api.avalai.ir/v1/chat/completions"
-MODEL = os.environ.get("AI_MODEL", "gpt-4o-mini")
+MODEL = os.environ.get("AI_MODEL", "gemini-2.5-flash")
 
 PROMPT = """همهٔ کلمه‌هایی را که در این عکس معنی، متضاد یا هم‌خانواده دارند استخراج کن.
 فقط از روی نوشته‌های همین عکس (متن، جدول یا ستون) و بدون اضافه کردن از دانش خودت.
