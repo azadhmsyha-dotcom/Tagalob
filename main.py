@@ -27,7 +27,7 @@ def ask_ai(jpg, prompt=PROMPT, as_json=True, model=MODEL):
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {
-                "url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode()}},
+                "url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode(), "detail": "high"}},
         ]}],
     }
     if as_json:
@@ -41,7 +41,11 @@ def ask_ai(jpg, prompt=PROMPT, as_json=True, model=MODEL):
         with urllib.request.urlopen(request, timeout=150) as response:
             reply = json.load(response)
         text = reply["choices"][0]["message"]["content"]
-        return json.loads(text) if as_json else text
+        if as_json:
+            return json.loads(text)
+        tokens = (reply.get("usage") or {}).get("prompt_tokens")
+        size = Image.open(io.BytesIO(jpg)).size
+        return text + "\n\n[مدل: %s | عکس: %dx%d | توکن: %s]" % (model, size[0], size[1], tokens)
     except Exception as error:
         print("AI error:", error)
         raise HTTPException(502, "خطا در ارتباط با هوش مصنوعی")
@@ -59,6 +63,8 @@ def read_jpg(image):
 
     try:
         picture = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+        if max(picture.size) < 1800:
+            picture = picture.resize((picture.width * 2, picture.height * 2), Image.LANCZOS)
         picture.thumbnail((2000, 2000))
         out = io.BytesIO()
         picture.save(out, "JPEG", quality=90)
@@ -79,10 +85,10 @@ def scan(image: UploadFile = File(...)):
 @app.post("/solve")
 def solve(subject: str = Form(...), image: UploadFile = File(...)):
     prompt = (
-        "تو معلم درس «" + subject[:30] + "» هستی. سؤال‌های داخل عکس را حل کن. "
-        "به فارسی ساده و مرحله به مرحله توضیح بده و جواب نهایی هر سؤال را جدا بنویس. "
-        "متن ساده بنویس، بدون LaTeX و Markdown. "
-        "اگر عکس ناخوانا است یا مطمئن نیستی، صادقانه بگو و حدس نزن."
+        "تو معلم درس «" + subject[:30] + "» هستی. در عکس پیوست یک سؤال چاپی فارسی از کتاب درسی است. "
+        "اول متن سؤال را همان‌طور که می‌خوانی بنویس. "
+        "بعد آن را به فارسی ساده و مرحله به مرحله حل کن و جواب نهایی را جدا بنویس. "
+        "متن ساده بنویس، بدون LaTeX و Markdown."
     )
     model = os.environ.get("SOLVE_MODEL", MODEL)
     return {"answer": ask_ai(read_jpg(image), prompt, False, model)}
