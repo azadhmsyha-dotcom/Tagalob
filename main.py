@@ -17,19 +17,22 @@ PROMPT = """همهٔ کلمه‌هایی را که در این عکس معنی،
 هر موردی که در عکس نبود رشتهٔ خالی باشد.
 فقط JSON برگردان: {"words": [{"word": "", "meaning": "", "antonym": "", "family": ""}]}"""
 
+TEACHER = (
+    "تو معلم صادق و دلسوزی هستی و مخاطبت ممکن است دانش‌آموز باشد. "
+    "حرف کاربر را بدون بررسی قبول نکن. اگر جواب یا حرفش غلط است، رک و محترمانه بگو «این غلط است» "
+    "و دلیلش را توضیح بده. اگر فقط اصرار کرد و دلیل درستی نداشت، نظرت را عوض نکن. "
+    "اگر خودت اشتباه کردی، قبول کن. الکی تعریف نکن. "
+    "وقتی سؤال درسی است اول آموزش بده: روش را مرحله به مرحله بگو، جواب نهایی را روشن بنویس "
+    "و در آخر یک تمرین کوتاه مشابه بده. اگر مطمئن نیستی یا عکس خوانا نیست، صادقانه بگو. "
+    "فارسی ساده، متن ساده بدون Markdown و LaTeX. محتوای نامناسب برای کودکان ننویس."
+)
 
-def ask_ai(jpg, prompt=PROMPT, as_json=True, model=MODEL):
+
+def call_ai(messages, as_json=False):
     key = os.environ.get("AVALAI_API_KEY")
     if not key:
         raise HTTPException(500, "کلید AVALAI_API_KEY تنظیم نشده است")
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {
-                "url": "data:image/jpeg;base64," + base64.b64encode(jpg).decode(), "detail": "high"}},
-        ]}],
-    }
+    body = {"model": MODEL, "messages": messages}
     if as_json:
         body["response_format"] = {"type": "json_object"}
     request = urllib.request.Request(
@@ -47,16 +50,10 @@ def ask_ai(jpg, prompt=PROMPT, as_json=True, model=MODEL):
         raise HTTPException(502, "خطا در ارتباط با هوش مصنوعی")
 
 
-@app.get("/")
-def home():
-    return {"message": "AI Vazheyab server is running"}
-
-
 def read_jpg(image):
     data = image.file.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(413, "حجم عکس باید کمتر از ۱۰ مگابایت باشد")
-
     try:
         picture = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
         if max(picture.size) < 1800:
@@ -66,58 +63,9 @@ def read_jpg(image):
         picture.save(out, "JPEG", quality=90)
     except Exception:
         raise HTTPException(400, "فایل عکس معتبر نیست")
-
     return out.getvalue()
 
 
-@app.post("/scan")
-def scan(image: UploadFile = File(...)):
-    words = ask_ai(read_jpg(image)).get("words")
-    if not isinstance(words, list):
-        raise HTTPException(502, "پاسخ هوش مصنوعی درست نبود")
-    return {"words": words}
-
-
-@app.post("/solve")
-def solve(subject: str = Form(...), image: UploadFile = File(...)):
-    prompt = (
-        "تو معلم درس «" + subject[:30] + "» هستی. در عکس پیوست یک سؤال چاپی فارسی از کتاب درسی است. "
-        "اول متن سؤال را همان‌طور که می‌خوانی بنویس. "
-        "بعد آن را به فارسی ساده و مرحله به مرحله حل کن و جواب نهایی را جدا بنویس. "
-        "متن ساده بنویس، بدون LaTeX و Markdown."
-    )
-    model = os.environ.get("SOLVE_MODEL", MODEL)
-    return {"answer": ask_ai(read_jpg(image), prompt, False, model)}
-
-
-@app.post("/chat")
-def chat(messages: str = Form(...)):
-    key = os.environ.get("AVALAI_API_KEY")
-    if not key:
-        raise HTTPException(500, "کلید AVALAI_API_KEY تنظیم نشده است")
-    try:
-        history = [
-            {"role": m["role"], "content": str(m["content"])[:2000]}
-            for m in json.loads(messages)[-10:]
-            if m["role"] in ("user", "assistant")
-        ]
-    except Exception:
-        raise HTTPException(400, "پیام درست نیست")
-    system = (
-        "تو دستیار درسی مهربانی هستی و مخاطبت ممکن است دانش‌آموز باشد. "
-        "فارسی ساده و کوتاه جواب بده، متن ساده و بدون Markdown و LaTeX. "
-        "محتوای نامناسب برای کودکان ننویس و اگر مطمئن نیستی بگو."
-    )
-    body = {"model": MODEL, "messages": [{"role": "system", "content": system}] + history}
-    request = urllib.request.Request(
-        API_URL,
-        data=json.dumps(body).encode(),
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=150) as response:
-            reply = json.load(response)
-        return {"answer": reply["choices"][0]["message"]["content"]}
-    except Exception as error:
-        print("AI error:", error)
-        raise HTTPException(502, "خطا در ارتباط با هوش مصنوعی")
+def with_image(text, image):
+    url = "data:image/jpeg;base64," + base64.b64encode(read_jpg(image)).decode()
+    return
